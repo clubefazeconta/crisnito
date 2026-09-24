@@ -1,0 +1,164 @@
+// Decide se um pedido deve apitar e registra o alerta.
+const { pool, getConfig, setConfig } = require('./db');
+const { mlGet } = require('./ml');
+
+const FINAIS = ['alertado', 'ignorado', 'cancelado', 'anterior à conexão'];
+let avisarTela = () => {};
+
+function aoMudar(fn) {
+  avisarTela = fn;
+}
+
+async function registrarVisto(o) {
+  await pool.query(
+    `INSERT INTO pedidos_vistos (order_id, user_id, status, shipment_id, logistic_type, tags, resultado, verificado_em)
+     VALUES ($1,$2,$3,$4,$5,$6,$7, now())
+     ON CONFLICT (order_id) DO UPDATE SET status = EXCLUDED.status, shipment_id = EXCLUDED.shipment_id,
+       logistic_type = EXCLUDED.logistic_type, tags = EXCLUDED.tags, resultado = EXCLUDED.resultado, verificado_em = now()`,
+    [o.orderId, o.userId, o.status, o.shipmentId, o.logistic, o.tags, o.resultado]
+  );
+}
+
+async function jaFinalizados(orderIds) {
+  if (!orderIds.length) return new Set();
+  const r = await pool.query(
+    `SELECT order_id FROM pedidos_vistos WHERE order_id = ANY($1::bigint[]) AND resultado = ANY($2::text[])`,
+    [orderIds, FINAIS]
+  );
+  return new Set(r.rows.map((x) => String(x.order_id)));
+}
+
+async function processarPedido(userId, orderId) {
+  const finais = await jaFinalizados([orderId]);
+  if (finais.has(String(orderId))) return;
+
+  const pedido = await mlGet(userId, `/orders/${orderId}`);
+  const base = { orderId, userId, status: pedido.status, shipmentId: null, logistic: null, tags: null };
+
+  // Só apita pedidos que caíram depois que a conta foi conectada ao painel
+  const c = await pool.query('SELECT conectado_em FROM contas WHERE user_id = $1', [userId]);
+  const conectadoEm = c.rows[0] && c.rows[0].conectado_em;
+  if (conectadoEm && new Date(pedido.date_created) < new Date(conectadoEm)) {
+    return registrarVisto({ ...base, resultado: 'anterior à conexão' });
+  }
+
+  if (pedido.status === 'cancelled' || pedido.status === 'invalid') {
+    return registrarVisto({ ...base, resultado: 'cancelado' });
+  }
+  if (pedido.status !== 'paid') {
+    // Ainda não pago: verifica de novo na próxima notificação/checagem
+    return registrarVisto({ ...base, resultado: 'aguardando pagamento' });
+  }
+
+  const shipmentId = pedido.shipping && pedido.shipping.id;
+  if (!shipmentId) {
+    return registrarVisto({ ...base, resultado: 'aguardando envio' });
+  }
+
+  const envio = await mlGet(userId, `/shipments/${shipmentId}`);
+  const tags = Array.isArray(envio.tags) ? envio.tags : [];
+  const logistic = envio.logistic_type || (envio.logistic && envio.logistic.type) || null;
+
+  // Doc do Turbo: tag "turbo" no envio, com logistic_type "self_service" (mesmo do Flex).
+  // A doc geral do Mercado Envios lista "turbo" também como tipo de logística, então aceitamos os dois.
+  const ehTurbo = tags.includes('turbo') || logistic === 'turbo';
+  const ehFlex = logistic === 'self_service';
+  const modoTeste = (await getConfig('modo_teste', 'false')) === 'true';
+
+  let tipo = null;
+  if (ehTurbo) tipo = 'turbo';
+  else if (modoTeste && ehFlex) tipo = 'flex';
+
+  const dadosVisto = { ...base, shipmentId, logistic, tags: tags.join(',') };
+
+  if (!tipo) return registrarVisto({ ...dadosVisto, resultado: 'ignorado' });
+
+  const conta = await pool.query('SELECT nickname FROM contas WHERE user_id = $1', [userId]);
+  const nickname = conta.rows[0] ? conta.rows[0].nickname : String(userId);
+  // Guardado como lista JSON: a tela mostra um produto por linha
+  const itens = JSON.stringify(
+    (pedido.order_items || []).map((i) => `${i.quantity}x ${i.item && i.item.title}`)
+  );
+
+  // UNIQUE em shipment_id: pedidos do mesmo carrinho (mesmo envio) apitam uma vez só
+  const ins = await pool.query(
+    `INSERT INTO alertas (shipment_id, order_id, user_id, nickname, tipo, itens, pedido_em)
+     VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (shipment_id) DO NOTHING RETURNING id`,
+    [shipmentId, orderId, userId, nickname, tipo, itens, pedido.date_created || null]
+  );
+  await registrarVisto({ ...dadosVisto, resultado: 'alertado' });
+  if (ins.rows[0]) {
+    console.log(`[alerta] ${tipo} conta=${nickname} pedido=${orderId}`);
+    avisarTela();
+  }
+}
+
+// Reforço caso alguma notificação do ML falhe.
+// Pagina os pedidos mais recentes de cada conta até cobrir a janela pedida.
+// Pedidos já decididos custam só a busca da página (nenhuma consulta extra).
+const TAM_PAGINA = 50;
+const MAX_PAGINAS = 30; // trava de segurança
+const rodando = { curta: false, longa: false };
+
+async function guardarAmostra(userId, pedido) {
+  try {
+    const amostra = JSON.stringify(pedido, null, 2).slice(0, 8000);
+    await setConfig(`amostra_busca_${userId}`, amostra);
+  } catch (e) {
+    console.error('[amostra]', e.message);
+  }
+}
+
+async function checarConta(userId, conectadoEm, janelaMin) {
+  // Janela pedida, mas nunca antes da conexão da conta
+  const limite = Math.max(Date.now() - janelaMin * 60 * 1000, new Date(conectadoEm || 0).getTime());
+  let offset = 0;
+  for (let pagina = 0; pagina < MAX_PAGINAS; pagina++) {
+    const busca = await mlGet(
+      userId,
+      `/orders/search?seller=${userId}&sort=date_desc&limit=${TAM_PAGINA}&offset=${offset}`
+    );
+    const resultados = busca.results || [];
+    if (pagina === 0 && resultados[0]) await guardarAmostra(userId, resultados[0]);
+
+    const naJanela = resultados.filter((o) => new Date(o.date_created).getTime() >= limite);
+    const pagos = naJanela.filter((o) => o.status === 'paid');
+    const finais = await jaFinalizados(pagos.map((o) => o.id));
+    for (const o of pagos) {
+      if (finais.has(String(o.id))) continue;
+      try {
+        await processarPedido(userId, o.id);
+      } catch (e) {
+        console.error(`[checagem] pedido ${o.id}:`, e.message);
+      }
+    }
+
+    // Para quando a página acabou ou já passou do começo da janela
+    if (resultados.length < TAM_PAGINA || naJanela.length < resultados.length) return;
+    offset += TAM_PAGINA;
+  }
+  console.warn(`[checagem] conta ${userId}: atingiu ${MAX_PAGINAS} páginas sem cobrir a janela de ${janelaMin} min`);
+}
+
+async function checarTodasAsContas(tipo = 'curta') {
+  if (rodando[tipo]) return;
+  rodando[tipo] = true;
+  const janelaMin = tipo === 'longa' ? 180 : 30;
+  try {
+    const contas = await pool.query(`SELECT user_id, conectado_em FROM contas WHERE erro IS NULL`);
+    for (const { user_id: userId, conectado_em: conectadoEm } of contas.rows) {
+      try {
+        await checarConta(userId, conectadoEm, janelaMin);
+      } catch (e) {
+        console.error(`[checagem ${tipo}] conta ${userId}:`, e.message);
+      }
+    }
+    if (tipo === 'longa') {
+      await pool.query(`DELETE FROM pedidos_vistos WHERE verificado_em < now() - interval '7 days'`);
+    }
+  } finally {
+    rodando[tipo] = false;
+  }
+}
+
+module.exports = { processarPedido, checarTodasAsContas, aoMudar };
