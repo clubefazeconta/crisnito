@@ -267,6 +267,7 @@ app.get('/diagnostico', async (req, res) => {
       <style>body{font-family:system-ui,sans-serif;padding:20px}table{border-collapse:collapse;width:100%}
       td,th{border:1px solid #ccc;padding:6px 8px;text-align:left;font-size:14px}th{background:#eee}</style>
       <h1>Últimos pedidos verificados</h1><p><a href="/">Voltar ao painel</a></p>
+      <form action="/diagnostico/pedido" style="margin:0 0 14px"><input name="id" placeholder="Buscar pedido pelo número" size="28" style="font:inherit;padding:8px 12px"> <button style="font:inherit;padding:8px 12px">Buscar</button></form>
       <p style="background:#f5f5f5;padding:10px 14px;border-radius:8px">
       <b>Previsão de Full (observação, ainda não pula nada)</b> — últimos 7 dias:<br>
       Previu Full e era Full: <b>${ac.full_certo}</b> · Previu Full e <u>não</u> era: <b style="color:#C0392B">${ac.full_errado}</b><br>
@@ -284,6 +285,62 @@ app.get('/diagnostico', async (req, res) => {
     console.error('[diagnostico]', e);
     res.status(500).send(e.message);
   }
+});
+
+// ---------- Diagnóstico de um pedido específico (busca pelo número) ----------
+app.get('/diagnostico/pedido', async (req, res) => {
+  const esc = (x) => String(x ?? '').replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
+  const json = (o) => `<pre style="background:#f5f5f5;padding:12px;overflow-x:auto;font-size:13px;white-space:pre-wrap">${esc(JSON.stringify(o, null, 2))}</pre>`;
+  const pedidoId = String(req.query.id || '').replace(/\D/g, '');
+  let corpo = '';
+  try {
+    if (pedidoId) {
+      const visto = await pool.query(`SELECT v.*, c.nickname FROM pedidos_vistos v LEFT JOIN contas c ON c.user_id = v.user_id WHERE v.order_id = $1`, [pedidoId]);
+      const alerta = await pool.query(`SELECT * FROM alertas WHERE order_id = $1`, [pedidoId]);
+      const v = visto.rows[0];
+      corpo += `<h2>O que o painel registrou</h2>`;
+      corpo += v
+        ? `<p>Conta: <b>${esc(v.nickname)}</b> · Verificado em ${esc(new Date(v.verificado_em).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' }))}<br>
+           Status: <b>${esc(v.status)}</b> · logistic_type: <b>${esc(v.logistic_type)}</b> · tags do envio: <b>${esc(v.tags) || '(nenhuma)'}</b><br>
+           Previsão: ${esc(v.previsao)} · Resultado: <b>${esc(v.resultado)}</b></p>`
+        : `<p><b>Esse pedido nunca passou pelo painel</b> (ou foi verificado há mais de 7 dias).</p>`;
+      corpo += alerta.rows[0]
+        ? `<p>Alerta criado em ${esc(new Date(alerta.rows[0].criado_em).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' }))} · tipo ${esc(alerta.rows[0].tipo)} · ${alerta.rows[0].visto_em ? 'visto em ' + esc(new Date(alerta.rows[0].visto_em).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' })) : '<b>ainda não visto</b>'}</p>`
+        : `<p>Nenhum alerta foi criado para esse pedido.</p>`;
+
+      // Consulta ao vivo no ML: tenta a conta registrada; se não houver, tenta todas
+      const contas = v ? [{ user_id: v.user_id }] : (await pool.query('SELECT user_id FROM contas WHERE erro IS NULL')).rows;
+      let pedido = null, dono = null;
+      for (const c of contas) {
+        try { pedido = await ml.mlGet(c.user_id, `/orders/${pedidoId}`); dono = c.user_id; break; } catch (_) {}
+      }
+      corpo += `<h2>O que o Mercado Livre devolve agora</h2>`;
+      if (!pedido) {
+        corpo += `<p>Nenhuma das contas conectadas encontrou esse pedido no ML. Confira o número.</p>`;
+      } else {
+        const shipId = pedido.shipping && pedido.shipping.id;
+        corpo += `<p>Conta dona: <b>${esc(pedido.seller && pedido.seller.nickname)}</b> · Criado em ${esc(pedido.date_created)} · Status: <b>${esc(pedido.status)}</b> · Envio: ${esc(shipId)}<br>
+          Tags do pedido: ${esc((pedido.tags || []).join(', '))}</p>`;
+        if (shipId) {
+          try {
+            const envio = await ml.mlGet(dono, `/shipments/${shipId}`);
+            corpo += `<p><b>Envio</b> · logistic_type: <b>${esc(envio.logistic_type || (envio.logistic && envio.logistic.type))}</b> · tags: <b>${esc((envio.tags || []).join(', ')) || '(nenhuma)'}</b></p>`;
+            corpo += `<details open><summary>Envio completo (/shipments/${esc(shipId)})</summary>${json(envio)}</details>`;
+          } catch (e) {
+            corpo += `<p>Erro ao consultar o envio: ${esc(e.message)}</p>`;
+          }
+        }
+        corpo += `<details><summary>Pedido completo (/orders/${esc(pedidoId)})</summary>${json(pedido)}</details>`;
+      }
+    }
+  } catch (e) {
+    console.error('[diagnostico-pedido]', e);
+    corpo += `<p>Erro: ${esc(e.message)}</p>`;
+  }
+  res.send(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Diagnóstico de pedido</title>
+    <style>body{font-family:system-ui,sans-serif;padding:20px;max-width:1100px}input,button{font:inherit;padding:8px 12px}</style>
+    <h1>Diagnóstico de um pedido</h1><p><a href="/diagnostico">Voltar ao diagnóstico</a> · <a href="/">Voltar ao painel</a></p>
+    <form><input name="id" placeholder="Número do pedido" value="${esc(pedidoId)}" size="24"> <button>Buscar</button></form>${corpo}`);
 });
 
 app.use(express.static(path.join(__dirname, '..', 'public')));
