@@ -25,6 +25,8 @@
   .faixa-som { background: var(--perigo); color: var(--branco); font-size: 1.3rem; cursor: pointer; }
   .faixa-teste { background: var(--tinta); color: var(--branco); }
   .faixa-conexao { background: var(--alerta); }
+  .faixa-aviso-conta { background: var(--branco); border-bottom: 2px solid var(--linha); }
+  .faixa-aviso-conta.repetida { background: var(--alerta); }
 
   header { display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap;
     padding: 20px 24px; border-bottom: 2px solid var(--linha); }
@@ -100,6 +102,10 @@
 <div class="faixa faixa-teste" id="faixaTeste">
   Modo teste ligado: qualquer pedido Flex apita, não só turbo.
   <button id="desligarTeste">Desligar modo teste</button>
+</div>
+<div class="faixa faixa-aviso-conta" id="faixaConta">
+  <span id="faixaContaTexto"></span>
+  <button id="fecharFaixaConta">Entendi</button>
 </div>
 <div class="faixa faixa-conexao" id="faixaConexao">
   Sem conexão com o servidor. Tentando reconectar…
@@ -310,6 +316,21 @@
     }
   });
   $('vistoTodos').onclick = async () => { await api('/api/visto-todos', {}); carregar(); };
+  // Aviso depois de conectar uma conta
+  (() => {
+    const q = new URLSearchParams(location.search);
+    const nome = q.get('conectada');
+    if (!nome) return;
+    const repetida = q.get('ja') === '1';
+    $('faixaContaTexto').textContent = repetida
+      ? `A conta ${nome} já estava conectada. Para conectar outra, saia dessa conta no site do Mercado Livre (ou use uma janela anônima) e clique em Conectar de novo.`
+      : `Conta ${nome} conectada.`;
+    $('faixaConta').classList.add('ativa');
+    $('faixaConta').classList.toggle('repetida', repetida);
+    history.replaceState(null, '', '/');
+  })();
+  $('fecharFaixaConta').onclick = () => $('faixaConta').classList.remove('ativa');
+
   $('limparTestes').onclick = async () => {
     if (!confirm('Apagar os pedidos de teste (Flex) e os dados de contas já desconectadas? Turbos de verdade não são apagados.')) return;
     await api('/api/limpar-testes', {}); carregar();

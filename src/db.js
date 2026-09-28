@@ -47,6 +47,7 @@ async function migrar() {
       visto_em TIMESTAMPTZ
     );
     ALTER TABLE alertas ADD COLUMN IF NOT EXISTS pedido_em TIMESTAMPTZ;
+    ALTER TABLE pedidos_vistos ADD COLUMN IF NOT EXISTS previsao TEXT;
   `);
 }
 

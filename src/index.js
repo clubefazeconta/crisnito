@@ -106,6 +106,7 @@ app.post('/ml/notificacoes', async (req, res) => {
 // ---------- Conectar contas (OAuth) ----------
 app.get('/contas/conectar', (req, res) => {
   try {
+    console.log('[conectar] indo para a autorização do ML');
     const state = crypto.randomBytes(16).toString('hex');
     setCookie(res, 'oauth_state', state, 600);
     res.redirect(ml.urlAutorizacao(state));
@@ -118,11 +119,15 @@ app.get('/contas/conectar', (req, res) => {
 app.get('/ml/callback', async (req, res) => {
   try {
     const { code, state } = req.query;
-    if (!code || !state || state !== lerCookies(req).oauth_state) {
+    const stateCookie = lerCookies(req).oauth_state;
+    console.log(`[callback] retorno do ML: code=${code ? 'sim' : 'não'} state=${state ? 'sim' : 'não'} cookie=${stateCookie ? 'sim' : 'não'} confere=${state && state === stateCookie ? 'sim' : 'não'}${req.query.error ? ' erro=' + req.query.error : ''}`);
+    if (!code || !state || state !== stateCookie) {
       return res.status(400).send('Autorização inválida ou expirada. Volte ao painel e clique em "Conectar conta" de novo.');
     }
     const t = await ml.trocarCodigo(code);
     const eu = await ml.mlGet(null, '/users/me', t.access_token);
+    const jaExistia = (await pool.query('SELECT 1 FROM contas WHERE user_id = $1', [eu.id])).rowCount > 0;
+    console.log(`[callback] conta ${eu.nickname} (id ${eu.id}) ${jaExistia ? 'já estava conectada — reconectada' : 'conectada pela primeira vez'}`);
     const expira = new Date(Date.now() + (t.expires_in || 21600) * 1000);
     await pool.query(
       `INSERT INTO contas (user_id, nickname, access_token, refresh_token, expires_at, erro, conectado_em)
@@ -133,7 +138,7 @@ app.get('/ml/callback', async (req, res) => {
     );
     await ml.atualizarSeloTurbo(eu.id);
     avisarTelas();
-    res.redirect('/?conectada=' + encodeURIComponent(eu.nickname));
+    res.redirect('/?conectada=' + encodeURIComponent(eu.nickname) + (jaExistia ? '&ja=1' : ''));
   } catch (e) {
     console.error('[callback]', e.message);
     res.status(500).send('Não foi possível conectar a conta: ' + e.message);
@@ -242,18 +247,33 @@ app.get('/diagnostico', async (req, res) => {
   try {
     const r = await pool.query(`SELECT v.*, c.nickname FROM pedidos_vistos v LEFT JOIN contas c ON c.user_id = v.user_id
       ORDER BY v.verificado_em DESC LIMIT 100`);
+    const acerto = await pool.query(`SELECT
+        count(*) FILTER (WHERE previsao = 'full' AND logistic_type = 'fulfillment') AS full_certo,
+        count(*) FILTER (WHERE previsao = 'full' AND logistic_type IS NOT NULL AND logistic_type <> 'fulfillment') AS full_errado,
+        count(*) FILTER (WHERE previsao = 'estoque próprio' AND logistic_type = 'fulfillment') AS proprio_errado,
+        count(*) FILTER (WHERE previsao = 'estoque próprio' AND logistic_type IS NOT NULL AND logistic_type <> 'fulfillment') AS proprio_certo,
+        count(*) FILTER (WHERE previsao = 'sem dado' AND logistic_type IS NOT NULL) AS sem_dado
+      FROM pedidos_vistos`);
+    const ac = acerto.rows[0];
     const amostras = await pool.query(`SELECT c.nickname, cfg.valor FROM contas c
       JOIN configuracoes cfg ON cfg.chave = 'amostra_busca_' || c.user_id ORDER BY c.nickname`);
     const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
     const linhas = r.rows.map((v) => `<tr><td>${esc(new Date(v.verificado_em).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' }))}</td>
       <td>${esc(v.nickname)}</td><td>${esc(v.order_id)}</td><td>${esc(v.status)}</td><td>${esc(v.logistic_type)}</td>
-      <td>${esc(v.tags)}</td><td><b>${esc(v.resultado)}</b></td></tr>`).join('');
+      <td>${esc(v.tags)}</td><td>${esc(v.previsao)}${v.previsao && v.logistic_type
+        ? ((v.previsao === 'full') === (v.logistic_type === 'fulfillment') ? ' ✓' : ' <b style="color:#C0392B">✗</b>') : ''}</td>
+      <td><b>${esc(v.resultado)}</b></td></tr>`).join('');
     res.send(`<!doctype html><meta charset="utf-8"><title>Diagnóstico</title>
       <style>body{font-family:system-ui,sans-serif;padding:20px}table{border-collapse:collapse;width:100%}
       td,th{border:1px solid #ccc;padding:6px 8px;text-align:left;font-size:14px}th{background:#eee}</style>
       <h1>Últimos pedidos verificados</h1><p><a href="/">Voltar ao painel</a></p>
+      <p style="background:#f5f5f5;padding:10px 14px;border-radius:8px">
+      <b>Previsão de Full (observação, ainda não pula nada)</b> — últimos 7 dias:<br>
+      Previu Full e era Full: <b>${ac.full_certo}</b> · Previu Full e <u>não</u> era: <b style="color:#C0392B">${ac.full_errado}</b><br>
+      Previu estoque próprio e era: <b>${ac.proprio_certo}</b> · Previu estoque próprio e era Full: <b>${ac.proprio_errado}</b>
+      · Sem dado: <b>${ac.sem_dado}</b></p>
       <div style="overflow-x:auto"><table><tr><th>Verificado em</th><th>Conta</th><th>Pedido</th><th>Status</th>
-      <th>logistic_type</th><th>tags do envio</th><th>Resultado</th></tr>${linhas}</table></div>
+      <th>logistic_type</th><th>tags do envio</th><th>Previsão</th><th>Resultado</th></tr>${linhas}</table></div>
       <h2>Como um pedido vem no resultado da busca</h2>
       <p>Pedido mais recente de cada conta, exatamente como a busca do ML devolve.
       Serve para ver se o tipo de logística já vem aqui (e assim pular o Full sem consultar o envio).</p>

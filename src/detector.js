@@ -9,13 +9,23 @@ function aoMudar(fn) {
   avisarTela = fn;
 }
 
+// Modo observação: prevê Full pelo estoque de origem dos itens, sem consultar o envio.
+// Estoque próprio vem com o número da conta no node_id (ex.: BRP750336653...);
+// Full vem com código de armazém do ML (ex.: BRSP02). Ainda NÃO é usado para pular pedidos.
+function preverLogistica(pedido, userId) {
+  const nodes = (pedido.order_items || []).map((i) => i.stock && i.stock.node_id);
+  if (!nodes.length || nodes.some((n) => !n)) return 'sem dado';
+  return nodes.every((n) => !String(n).includes(String(userId))) ? 'full' : 'estoque próprio';
+}
+
 async function registrarVisto(o) {
   await pool.query(
-    `INSERT INTO pedidos_vistos (order_id, user_id, status, shipment_id, logistic_type, tags, resultado, verificado_em)
-     VALUES ($1,$2,$3,$4,$5,$6,$7, now())
+    `INSERT INTO pedidos_vistos (order_id, user_id, status, shipment_id, logistic_type, tags, resultado, previsao, verificado_em)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8, now())
      ON CONFLICT (order_id) DO UPDATE SET status = EXCLUDED.status, shipment_id = EXCLUDED.shipment_id,
-       logistic_type = EXCLUDED.logistic_type, tags = EXCLUDED.tags, resultado = EXCLUDED.resultado, verificado_em = now()`,
-    [o.orderId, o.userId, o.status, o.shipmentId, o.logistic, o.tags, o.resultado]
+       logistic_type = EXCLUDED.logistic_type, tags = EXCLUDED.tags, resultado = EXCLUDED.resultado,
+       previsao = EXCLUDED.previsao, verificado_em = now()`,
+    [o.orderId, o.userId, o.status, o.shipmentId, o.logistic, o.tags, o.resultado, o.previsao || null]
   );
 }
 
@@ -33,7 +43,8 @@ async function processarPedido(userId, orderId) {
   if (finais.has(String(orderId))) return;
 
   const pedido = await mlGet(userId, `/orders/${orderId}`);
-  const base = { orderId, userId, status: pedido.status, shipmentId: null, logistic: null, tags: null };
+  const base = { orderId, userId, status: pedido.status, shipmentId: null, logistic: null, tags: null,
+    previsao: preverLogistica(pedido, userId) };
 
   // Só apita pedidos que caíram depois que a conta foi conectada ao painel
   const c = await pool.query('SELECT conectado_em FROM contas WHERE user_id = $1', [userId]);
