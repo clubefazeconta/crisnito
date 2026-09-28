@@ -6,8 +6,8 @@ Node.js (Express) + PostgreSQL, feito para rodar no Railway.
 ## Como funciona
 
 1. O ML avisa o painel a cada pedido (notificação do tópico de pedidos).
-2. O painel consulta o envio do pedido. É turbo quando o envio tem a tag `turbo`
-   (o `logistic_type` continua `self_service`, igual ao Flex).
+2. O painel consulta o envio do pedido. Apita quando é **Envios Agora** (tag `proximity` com
+   `logistic_type` `cross_docking`, que é o que a loja chama de turbo) ou quando o envio tem a tag `turbo`.
 3. Se for turbo, a tela mostra o pedido em tela cheia e toca o bipe até alguém clicar em **Visto**.
 4. Reforço, para nenhum pedido passar batido se uma notificação do ML falhar:
    a cada 1 minuto o painel revisa os pedidos dos últimos 30 minutos de cada conta, e a cada 15 minutos

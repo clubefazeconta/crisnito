@@ -72,7 +72,10 @@ async function processarPedido(userId, orderId) {
 
   // Doc do Turbo: tag "turbo" no envio, com logistic_type "self_service" (mesmo do Flex).
   // A doc geral do Mercado Envios lista "turbo" também como tipo de logística, então aceitamos os dois.
-  const ehTurbo = tags.includes('turbo') || logistic === 'turbo';
+  // Envios Agora (o que a loja chama de "turbo" no dia a dia): tag "proximity" + logistic_type "cross_docking".
+  // Confirmado com pedido real (tracking "PMM - Instant Delivery GM", opção "Instant").
+  const ehAgora = tags.includes('proximity') && logistic === 'cross_docking';
+  const ehTurbo = ehAgora || tags.includes('turbo') || logistic === 'turbo';
   const ehFlex = logistic === 'self_service';
   const modoTeste = (await getConfig('modo_teste', 'false')) === 'true';
 
