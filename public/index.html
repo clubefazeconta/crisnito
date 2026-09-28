@@ -58,8 +58,14 @@
   .card-turbo ul { list-style: none; margin: 0; padding: 10px 0 0; border-top: 1px solid var(--linha); }
   .card-turbo li { padding: 2px 0; }
   .card-turbo.teste { border-style: dashed; }
-  .contas li { grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; }
+  .contas li { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
   .contas button { padding: 6px 12px; font-size: .9rem; }
+  .conta-linha { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .conta-linha .conta { overflow-wrap: anywhere; }
+  .bolinha { width: 12px; height: 12px; border-radius: 50%; flex: none; background: var(--calmo); }
+  .bolinha.erro { background: var(--perigo); }
+  .conta-desde { display: block; font-size: .78rem; color: var(--suave); margin: 2px 0 0 22px; }
+  .conta-desde a { color: var(--perigo); font-weight: 700; }
   .acoes-contas { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; margin-top: 18px; }
 
   /* Aviso de turbo novo: faixa grande no topo, acima das colunas */
@@ -251,13 +257,19 @@
       : '<p class="vazio">Os turbos marcados como vistos aparecem aqui.</p>';
 
     // Contas
-    $('contas').innerHTML = e.contas.length ? e.contas.map((c) => {
-      let selo = c.turbo_ativo === true ? '<span class="tag tag-ok">Turbo ativo</span>'
-        : c.turbo_ativo === false ? '<span class="tag tag-nao">Sem turbo</span>' : '<span class="tag tag-nao">Verificando</span>';
-      if (c.erro) selo = '<a href="/contas/conectar"><span class="tag tag-erro">Reconectar</span></a>';
-      return `<li><span class="conta">${esc(c.nickname)}</span>${selo}
-        <button data-desconectar="${esc(c.user_id)}" data-nome="${esc(c.nickname)}">Desconectar</button></li>`;
-    }).join('') : '<li class="vazio">Nenhuma conta conectada ainda.</li>';
+    $('contas').innerHTML = e.contas.length ? e.contas.map((c) => `
+      <li>
+        <div>
+          <div class="conta-linha">
+            <span class="bolinha${c.erro ? ' erro' : ''}" title="${c.erro ? 'Conexão perdida' : 'Conexão normal'}"></span>
+            <span class="conta">${esc(c.nickname)}</span>
+          </div>
+          <span class="conta-desde">${c.erro
+            ? 'Conexão perdida · <a href="/contas/conectar">Reconectar</a>'
+            : `Conectado em ${c.conectado_em ? new Date(c.conectado_em).toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' }) : '—'}`}</span>
+        </div>
+        <button data-desconectar="${esc(c.user_id)}" data-nome="${esc(c.nickname)}">Desconectar</button>
+      </li>`).join('') : '<li class="vazio">Nenhuma conta conectada ainda.</li>';
 
     // Alarme
     const pend = e.pendentes;

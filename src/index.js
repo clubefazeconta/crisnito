@@ -144,7 +144,7 @@ app.get('/ml/callback', async (req, res) => {
 app.get('/api/estado', async (req, res) => {
   try {
     const [contas, pendentes, hoje, modoTeste] = await Promise.all([
-      pool.query('SELECT user_id, nickname, turbo_ativo, erro FROM contas ORDER BY nickname'),
+      pool.query('SELECT user_id, nickname, turbo_ativo, erro, conectado_em FROM contas ORDER BY nickname'),
       pool.query('SELECT * FROM alertas WHERE visto_em IS NULL ORDER BY criado_em'),
       pool.query(`SELECT * FROM alertas
         WHERE (criado_em AT TIME ZONE 'America/Sao_Paulo')::date = (now() AT TIME ZONE 'America/Sao_Paulo')::date
