@@ -267,7 +267,7 @@ app.get('/diagnostico', async (req, res) => {
       <style>body{font-family:system-ui,sans-serif;padding:20px}table{border-collapse:collapse;width:100%}
       td,th{border:1px solid #ccc;padding:6px 8px;text-align:left;font-size:14px}th{background:#eee}</style>
       <h1>Últimos pedidos verificados</h1><p><a href="/">Voltar ao painel</a></p>
-      <form action="/diagnostico/pedido" style="margin:0 0 14px"><input name="id" placeholder="Buscar pedido pelo número" size="28" style="font:inherit;padding:8px 12px"> <button style="font:inherit;padding:8px 12px">Buscar</button></form>
+      <form action="/diagnostico/pedido" style="margin:0 0 14px"><input name="id" placeholder="Buscar pedido ou pacote pelo número" size="28" style="font:inherit;padding:8px 12px"> <button style="font:inherit;padding:8px 12px">Buscar</button></form>
       <p style="background:#f5f5f5;padding:10px 14px;border-radius:8px">
       <b>Previsão de Full (observação, ainda não pula nada)</b> — últimos 7 dias:<br>
       Previu Full e era Full: <b>${ac.full_certo}</b> · Previu Full e <u>não</u> era: <b style="color:#C0392B">${ac.full_errado}</b><br>
@@ -286,6 +286,24 @@ app.get('/diagnostico', async (req, res) => {
     res.status(500).send(e.message);
   }
 });
+
+async function analisarPedidoAoVivo(pedido, dono, esc, json) {
+  let html = '';
+  const shipId = pedido.shipping && pedido.shipping.id;
+  html += `<p>Conta dona: <b>${esc(pedido.seller && pedido.seller.nickname)}</b> · Criado em ${esc(pedido.date_created)} · Status: <b>${esc(pedido.status)}</b> · Envio: ${esc(shipId)}<br>
+    Tags do pedido: ${esc((pedido.tags || []).join(', '))}</p>`;
+  if (shipId) {
+    try {
+      const envio = await ml.mlGet(dono, `/shipments/${shipId}`);
+      html += `<p><b>Envio</b> · logistic_type: <b>${esc(envio.logistic_type || (envio.logistic && envio.logistic.type))}</b> · tags: <b>${esc((envio.tags || []).join(', ')) || '(nenhuma)'}</b></p>`;
+      html += `<details open><summary>Envio completo (/shipments/${esc(shipId)})</summary>${json(envio)}</details>`;
+    } catch (e) {
+      html += `<p>Erro ao consultar o envio: ${esc(e.message)}</p>`;
+    }
+  }
+  html += `<details><summary>Pedido completo (/orders/${esc(pedido.id)})</summary>${json(pedido)}</details>`;
+  return html;
+}
 
 // ---------- Diagnóstico de um pedido específico (busca pelo número) ----------
 app.get('/diagnostico/pedido', async (req, res) => {
@@ -315,22 +333,42 @@ app.get('/diagnostico/pedido', async (req, res) => {
         try { pedido = await ml.mlGet(c.user_id, `/orders/${pedidoId}`); dono = c.user_id; break; } catch (_) {}
       }
       corpo += `<h2>O que o Mercado Livre devolve agora</h2>`;
-      if (!pedido) {
-        corpo += `<p>Nenhuma das contas conectadas encontrou esse pedido no ML. Confira o número.</p>`;
+      if (pedido) {
+        corpo += await analisarPedidoAoVivo(pedido, dono, esc, json);
       } else {
-        const shipId = pedido.shipping && pedido.shipping.id;
-        corpo += `<p>Conta dona: <b>${esc(pedido.seller && pedido.seller.nickname)}</b> · Criado em ${esc(pedido.date_created)} · Status: <b>${esc(pedido.status)}</b> · Envio: ${esc(shipId)}<br>
-          Tags do pedido: ${esc((pedido.tags || []).join(', '))}</p>`;
-        if (shipId) {
-          try {
-            const envio = await ml.mlGet(dono, `/shipments/${shipId}`);
-            corpo += `<p><b>Envio</b> · logistic_type: <b>${esc(envio.logistic_type || (envio.logistic && envio.logistic.type))}</b> · tags: <b>${esc((envio.tags || []).join(', ')) || '(nenhuma)'}</b></p>`;
-            corpo += `<details open><summary>Envio completo (/shipments/${esc(shipId)})</summary>${json(envio)}</details>`;
-          } catch (e) {
-            corpo += `<p>Erro ao consultar o envio: ${esc(e.message)}</p>`;
-          }
+        // Não é número de pedido: tenta como número de pacote (carrinho)
+        const todas = (await pool.query('SELECT user_id FROM contas WHERE erro IS NULL')).rows;
+        let pack = null, donoPack = null;
+        for (const c of todas) {
+          try { pack = await ml.mlGet(c.user_id, `/packs/${pedidoId}`); donoPack = c.user_id; break; } catch (_) {}
         }
-        corpo += `<details><summary>Pedido completo (/orders/${esc(pedidoId)})</summary>${json(pedido)}</details>`;
+        if (!pack) {
+          corpo += `<p>Nenhuma das contas conectadas encontrou esse número no ML, nem como pedido nem como pacote. Confira o número.</p>`;
+        } else {
+          corpo += `<p><b>Esse número é de um pacote (carrinho)</b>, não de um pedido.</p>`;
+          const ids = Array.isArray(pack.orders) ? pack.orders.map((o) => o && o.id).filter(Boolean) : [];
+          if (!ids.length) {
+            corpo += `<p>Não consegui achar a lista de pedidos na resposta. Me mande o bloco abaixo.</p>`;
+          }
+          for (const oid of ids) {
+            corpo += `<hr><h3>Pedido ${esc(oid)} (do pacote)</h3>`;
+            const reg = await pool.query(`SELECT resultado, logistic_type, tags, previsao, verificado_em FROM pedidos_vistos WHERE order_id = $1`, [oid]);
+            corpo += reg.rows[0]
+              ? `<p>No painel: logistic_type <b>${esc(reg.rows[0].logistic_type)}</b> · tags <b>${esc(reg.rows[0].tags) || '(nenhuma)'}</b> · Resultado <b>${esc(reg.rows[0].resultado)}</b> · verificado em ${esc(new Date(reg.rows[0].verificado_em).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' }))}</p>`
+              : `<p><b>Esse pedido nunca passou pelo painel.</b></p>`;
+            const al = await pool.query(`SELECT criado_em, visto_em, tipo FROM alertas WHERE order_id = $1`, [oid]);
+            corpo += al.rows[0]
+              ? `<p>Alerta criado em ${esc(new Date(al.rows[0].criado_em).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' }))} (${esc(al.rows[0].tipo)}) · ${al.rows[0].visto_em ? 'visto' : '<b>ainda não visto</b>'}</p>`
+              : `<p>Nenhum alerta criado para esse pedido.</p>`;
+            try {
+              const ped = await ml.mlGet(donoPack, `/orders/${oid}`);
+              corpo += await analisarPedidoAoVivo(ped, donoPack, esc, json);
+            } catch (e) {
+              corpo += `<p>Erro ao consultar o pedido: ${esc(e.message)}</p>`;
+            }
+          }
+          corpo += `<details><summary>Pacote completo (/packs/${esc(pedidoId)})</summary>${json(pack)}</details>`;
+        }
       }
     }
   } catch (e) {
@@ -340,7 +378,7 @@ app.get('/diagnostico/pedido', async (req, res) => {
   res.send(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Diagnóstico de pedido</title>
     <style>body{font-family:system-ui,sans-serif;padding:20px;max-width:1100px}input,button{font:inherit;padding:8px 12px}</style>
     <h1>Diagnóstico de um pedido</h1><p><a href="/diagnostico">Voltar ao diagnóstico</a> · <a href="/">Voltar ao painel</a></p>
-    <form><input name="id" placeholder="Número do pedido" value="${esc(pedidoId)}" size="24"> <button>Buscar</button></form>${corpo}`);
+    <form><input name="id" placeholder="Número do pedido ou do pacote" value="${esc(pedidoId)}" size="24"> <button>Buscar</button></form>${corpo}`);
 });
 
 app.use(express.static(path.join(__dirname, '..', 'public')));
