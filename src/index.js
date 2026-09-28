@@ -207,6 +207,23 @@ app.post('/api/contas/:id/desconectar', async (req, res) => {
   }
 });
 
+// Apaga o que sobrou dos testes: alertas Flex (modo teste) e dados de contas já desconectadas.
+// Alertas de turbo de verdade não são apagados.
+app.post('/api/limpar-testes', async (req, res) => {
+  try {
+    const a = await pool.query(`DELETE FROM alertas WHERE tipo <> 'turbo'`);
+    await pool.query(`DELETE FROM alertas WHERE user_id NOT IN (SELECT user_id FROM contas)`);
+    await pool.query(`DELETE FROM pedidos_vistos WHERE user_id NOT IN (SELECT user_id FROM contas)`);
+    await pool.query(`DELETE FROM configuracoes WHERE chave LIKE 'amostra_busca_%'
+      AND substring(chave from 15) NOT IN (SELECT user_id::text FROM contas)`);
+    avisarTelas();
+    res.json({ ok: true, alertasApagados: a.rowCount });
+  } catch (e) {
+    console.error('[limpar-testes]', e);
+    res.status(500).json({ erro: e.message });
+  }
+});
+
 app.post('/api/verificar-agora', async (req, res) => {
   try {
     const contas = await pool.query('SELECT user_id FROM contas WHERE erro IS NULL');

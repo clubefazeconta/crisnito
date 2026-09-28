@@ -66,6 +66,7 @@
   .bolinha.erro { background: var(--perigo); }
   .conta-desde { display: block; font-size: .78rem; color: var(--suave); margin: 2px 0 0 22px; }
   .conta-desde a { color: var(--perigo); font-weight: 700; }
+  .discreto { border: none; background: none; padding: 0; font-weight: 400; text-decoration: underline; color: var(--suave); }
   .acoes-contas { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; margin-top: 18px; }
 
   /* Aviso de turbo novo: faixa grande no topo, acima das colunas */
@@ -135,6 +136,7 @@
         <a class="botao" href="/contas/conectar">Conectar conta do Mercado Livre</a>
         <button id="ligarTeste">Ligar modo teste</button>
         <a href="/diagnostico">Ver diagnóstico</a>
+        <button id="limparTestes" class="discreto">Limpar testes</button>
       </div>
     </section>
 
@@ -308,6 +310,10 @@
     }
   });
   $('vistoTodos').onclick = async () => { await api('/api/visto-todos', {}); carregar(); };
+  $('limparTestes').onclick = async () => {
+    if (!confirm('Apagar os pedidos de teste (Flex) e os dados de contas já desconectadas? Turbos de verdade não são apagados.')) return;
+    await api('/api/limpar-testes', {}); carregar();
+  };
   $('ligarTeste').onclick = async () => { await api('/api/modo-teste', { ativo: true }); carregar(); };
   $('desligarTeste').onclick = async () => { await api('/api/modo-teste', { ativo: false }); carregar(); };
   $('verificar').onclick = async (ev) => {
