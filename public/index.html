@@ -56,6 +56,8 @@
   .card-turbo { background: var(--branco); border: 2px solid var(--linha); border-radius: 14px; padding: 16px 18px; }
   .card-turbo .topo { display: flex; align-items: baseline; gap: 6px 12px; flex-wrap: wrap; margin-bottom: 10px; }
   .card-turbo .conta { font-size: 1.2rem; margin-right: auto; }
+  .numero { display: block; font-size: .85rem; font-weight: 400; color: var(--suave); font-variant-numeric: tabular-nums; user-select: all; }
+  .alarme-pedido .numero { grid-column: 1; font-size: 1.05rem; color: var(--tinta); }
   .card-turbo .quando { color: var(--suave); font-size: .95rem; font-variant-numeric: tabular-nums; }
   .card-turbo ul { list-style: none; margin: 0; padding: 10px 0 0; border-top: 1px solid var(--linha); }
   .card-turbo li { padding: 2px 0; }
@@ -82,7 +84,7 @@
   .alarme-pedido .conta { font-size: clamp(1.5rem, 3.5vw, 2.2rem); }
   .alarme-pedido .itens { color: var(--tinta); font-size: 1.15rem; grid-column: 1; }
   .alarme-pedido .hora { font-size: 1.3rem; }
-  .alarme-pedido button { grid-row: 1 / span 2; grid-column: 2; font-size: 1.4rem; padding: 18px 32px;
+  .alarme-pedido button { grid-row: 1 / span 3; grid-column: 2; font-size: 1.4rem; padding: 18px 32px;
     background: var(--tinta); color: var(--branco); }
   .alarme-rodape { margin-top: 16px; }
   .alarme-rodape button { font-size: 1.1rem; background: transparent; }
@@ -167,7 +169,17 @@
     try { const l = JSON.parse(itens); if (Array.isArray(l)) return l; } catch (_) {}
     return String(itens || '').split(' | ').filter(Boolean);
   };
-  const linhasProdutos = (itens) => produtos(itens).map((p) => `<li>${esc(p)}</li>`).join('');
+  // Produtos de todos os pedidos do mesmo carrinho (itens_por_pedido); alertas antigos usam "itens"
+  const produtosAlerta = (a) => {
+    if (a.itens_por_pedido && typeof a.itens_por_pedido === 'object') {
+      const todos = Object.values(a.itens_por_pedido).flat();
+      if (todos.length) return todos;
+    }
+    return produtos(a.itens);
+  };
+  const linhasProdutos = (a) => produtosAlerta(a).map((p) => `<li>${esc(p)}</li>`).join('');
+  // Número que aparece no ML: o do pacote quando é carrinho, senão o do pedido
+  const numeroVenda = (a) => String(a.pack_id || a.order_id);
 
   // ---------- Som ----------
   let ctx = null;
@@ -255,12 +267,12 @@
     $('hoje').innerHTML = vistos.length ? vistos.map((a) => `
       <article class="card-turbo${a.tipo === 'turbo' ? '' : ' teste'}">
         <div class="topo">
-          <span class="conta">${esc(a.nickname)}</span>
+          <span class="conta">${esc(a.nickname)}<span class="numero">Pedido ${esc(numeroVenda(a))}</span></span>
           <span class="quando">${dataHora(a.pedido_em || a.criado_em)}</span>
           <span class="tag tag-ok">Visto em ${hora(a.visto_em)}</span>
           ${a.tipo === 'turbo' ? '' : '<span class="tag tag-nao">Flex (teste)</span>'}
         </div>
-        <ul>${linhasProdutos(a.itens)}</ul>
+        <ul>${linhasProdutos(a)}</ul>
       </article>`).join('')
       : '<p class="vazio">Os turbos marcados como vistos aparecem aqui.</p>';
 
@@ -286,7 +298,8 @@
     $('alarmePedidos').innerHTML = pend.map((a) => `
       <div class="alarme-pedido">
         <span class="conta">${esc(a.nickname)} <span class="hora">· ${dataHora(a.pedido_em || a.criado_em)} · ${nomeTipo(a.tipo)}</span></span>
-        <ul class="itens" style="list-style:none;margin:0;padding:0">${linhasProdutos(a.itens)}</ul>
+        <span class="numero">Pedido ${esc(numeroVenda(a))}</span>
+        <ul class="itens" style="list-style:none;margin:0;padding:0">${linhasProdutos(a)}</ul>
         <button data-visto="${a.id}">Visto</button>
       </div>`).join('');
     $('vistoTodos').style.display = pend.length > 1 ? '' : 'none';

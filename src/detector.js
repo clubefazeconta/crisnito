@@ -89,22 +89,30 @@ async function processarPedido(userId, orderId) {
 
   const conta = await pool.query('SELECT nickname FROM contas WHERE user_id = $1', [userId]);
   const nickname = conta.rows[0] ? conta.rows[0].nickname : String(userId);
-  // Guardado como lista JSON: a tela mostra um produto por linha
-  const itens = JSON.stringify(
-    (pedido.order_items || []).map((i) => `${i.quantity}x ${i.item && i.item.title}`)
-  );
+  // Produtos deste pedido (um por linha na tela)
+  const itensPedido = (pedido.order_items || []).map((i) => `${i.quantity}x ${i.item && i.item.title}`);
+  const packId = pedido.pack_id || null;
 
-  // UNIQUE em shipment_id: pedidos do mesmo carrinho (mesmo envio) apitam uma vez só
+  // Um alerta por envio. Carrinho com vários pedidos = mesmo envio: os produtos de cada pedido
+  // são juntados no mesmo cartão (itens_por_pedido, chave = número do pedido; repetir não duplica).
+  // xmax = 0 indica que a linha acabou de ser criada (primeiro pedido do envio) → só aí apita.
   const ins = await pool.query(
-    `INSERT INTO alertas (shipment_id, order_id, user_id, nickname, tipo, itens, pedido_em)
-     VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (shipment_id) DO NOTHING RETURNING id`,
-    [shipmentId, orderId, userId, nickname, tipo, itens, pedido.date_created || null]
+    `INSERT INTO alertas (shipment_id, order_id, user_id, nickname, tipo, itens, pedido_em, pack_id, itens_por_pedido)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb)
+     ON CONFLICT (shipment_id) DO UPDATE SET
+       itens_por_pedido = COALESCE(alertas.itens_por_pedido, '{}'::jsonb) || EXCLUDED.itens_por_pedido,
+       pack_id = COALESCE(alertas.pack_id, EXCLUDED.pack_id)
+     RETURNING id, (xmax = 0) AS novo`,
+    [shipmentId, orderId, userId, nickname, tipo, JSON.stringify(itensPedido), pedido.date_created || null,
+      packId, JSON.stringify({ [String(orderId)]: itensPedido })]
   );
   await registrarVisto({ ...dadosVisto, resultado: 'alertado' });
-  if (ins.rows[0]) {
-    console.log(`[alerta] ${tipo} conta=${nickname} pedido=${orderId}`);
-    avisarTela();
+  if (ins.rows[0] && ins.rows[0].novo) {
+    console.log(`[alerta] ${tipo} conta=${nickname} pedido=${orderId}${packId ? ' pacote=' + packId : ''}`);
+  } else {
+    console.log(`[alerta] produtos do pedido ${orderId} juntados ao envio ${shipmentId}`);
   }
+  avisarTela();
 }
 
 // Reforço caso alguma notificação do ML falhe.

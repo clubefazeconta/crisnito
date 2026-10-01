@@ -48,6 +48,8 @@ async function migrar() {
     );
     ALTER TABLE alertas ADD COLUMN IF NOT EXISTS pedido_em TIMESTAMPTZ;
     ALTER TABLE pedidos_vistos ADD COLUMN IF NOT EXISTS previsao TEXT;
+    ALTER TABLE alertas ADD COLUMN IF NOT EXISTS pack_id BIGINT;
+    ALTER TABLE alertas ADD COLUMN IF NOT EXISTS itens_por_pedido JSONB;
   `);
 }
 
